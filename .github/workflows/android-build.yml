@@ -1,11 +1,4 @@
 name: Build Android APK
-name: Gradle Self Updater
-
-  uses: tomsanbear/gradle-self-updater@906a50824eb51ab7850da08cb0f9608bc1ae9f97
-  uses: tomsanbear/gradle-self-updater@v0.1.1
-  with:
-    
-    max-version:
 
 on:
   push:
@@ -24,7 +17,12 @@ jobs:
         uses: actions/setup-java@v6
         with:
           distribution: "temurin"
-          java-version: "17" 
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.14.9"
 
       - name: Assemble Debug APK
         run: gradle assembleDebug
@@ -34,5 +32,3 @@ jobs:
         with:
           name: app-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
-          
-

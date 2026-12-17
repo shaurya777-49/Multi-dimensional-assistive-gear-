@@ -1,7 +1,7 @@
 name: Build Android APK
 - name: Gradle Self Updater
   # You may pin to the exact commit or the version.
-  # uses: tomsanbear/gradle-self-updater@906a50824eb51ab7850da08cb0f9608bc1ae9f97
+  #uses: tomsanbear/gradle-self-updater@906a50824eb51ab7850da08cb0f9608bc1ae9f97
   uses: tomsanbear/gradle-self-updater@v0.1.1
   with:
     # Max version to use, defaults to latest otherwise

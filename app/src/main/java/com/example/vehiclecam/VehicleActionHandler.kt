@@ -7,9 +7,13 @@ import android.speech.tts.TextToSpeech
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+import kotlin.concurrent.thread
 
 data class VehicleGpsData(
     val latitude: Double,
@@ -20,9 +24,11 @@ data class VehicleGpsData(
 
 class VehicleActionHandler(
     private val context: Context,
+    private var botToken: String = "9017054324:AAE65qGE1TjozvcRlus8EVmCPbr2xcALcAU",
+    private var chatId: String = "5113735235",
     private val vehicleCooldownMs: Long = 3000L,
     private val ttsCooldownMs: Long = 2500L,
-    private val onVehicleAction: (imageFile: File, gps: VehicleGpsData?, vehicleLabel: String) -> Unit = { _, _, _ -> }
+    private val onStatusUpdate: (String) -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val fusedLocationClient = LocationServices.getFusedLocationProviderClient(appContext)
@@ -36,6 +42,11 @@ class VehicleActionHandler(
             tts.language = Locale.US
             ttsReady = true
         }
+    }
+
+    fun updateTelegramCredentials(newBotToken: String, newChatId: String) {
+        botToken = newBotToken.trim()
+        chatId = newChatId.trim()
     }
 
     fun handleDetectionResult(
@@ -52,17 +63,21 @@ class VehicleActionHandler(
 
             val imageFile = frameBitmap?.let { saveFrameJpeg(it, now) } ?: return
             fetchCurrentGps { gpsData ->
-                // Runs after image is saved and GPS is fetched:
-                onVehicleAction(imageFile, gpsData, vehicleLabel)
+                // 1. Speak TTS alert immediately on vehicle detection
+                speakAlert("$vehicleLabel detected", now, bypassCooldown = true)
+
+                // 2. Simultaneously send captured image + GPS to Telegram Bot
+                thread {
+                    sendPhotoAndGpsToTelegram(imageFile, gpsData, vehicleLabel)
+                }
             }
         } else {
-            // Otherwise: speak TTS alert
             val alertText = if (!nonVehicleLabel.isNullOrBlank()) {
                 "Alert: $nonVehicleLabel ahead"
             } else {
                 "No vehicle detected"
             }
-            speakAlert(alertText, now)
+            speakAlert(alertText, now, bypassCooldown = false)
         }
     }
 
@@ -90,6 +105,97 @@ class VehicleActionHandler(
             }
     }
 
+    private fun sendPhotoAndGpsToTelegram(imageFile: File, gps: VehicleGpsData?, label: String) {
+        if (botToken.isBlank() || botToken == "YOUR_BOT_TOKEN_HERE" ||
+            chatId.isBlank() || chatId == "YOUR_CHAT_ID_HERE"
+        ) {
+            onStatusUpdate("Set botToken and chatId before sending to Telegram.")
+            return
+        }
+
+        try {
+            val gpsText = if (gps != null) {
+                "Lat: ${gps.latitude}, Lng: ${gps.longitude} (±${gps.accuracyMeters}m)\n" +
+                    "Maps: https://maps.google.com/?q=${gps.latitude},${gps.longitude}"
+            } else {
+                "GPS: Unavailable"
+            }
+
+            val caption = "Vehicle Detected: $label\n$gpsText"
+            val photoSent = uploadPhotoMultipart(imageFile, caption)
+            val pinSent = if (gps != null) sendLocationPin(gps.latitude, gps.longitude) else true
+
+            onStatusUpdate(
+                if (photoSent && pinSent) {
+                    "Sent $label image + GPS to Telegram."
+                } else {
+                    "Telegram send finished with warnings; check token, chatId, and internet."
+                }
+            )
+        } catch (e: Exception) {
+            onStatusUpdate("Telegram error: ${e.message ?: "unknown error"}")
+        }
+    }
+
+    private fun uploadPhotoMultipart(imageFile: File, caption: String): Boolean {
+        val boundary = "----AssistiveGearBoundary${System.currentTimeMillis()}"
+        val url = URL("https://api.telegram.org/bot$botToken/sendPhoto")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 15_000
+            readTimeout = 15_000
+            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+        }
+
+        val lineBreak = "\r\n"
+        val out = ByteArrayOutputStream()
+
+        fun writeField(name: String, value: String) {
+            out.write("--$boundary$lineBreak".toByteArray())
+            out.write("Content-Disposition: form-data; name=\"$name\"$lineBreak$lineBreak".toByteArray())
+            out.write("$value$lineBreak".toByteArray())
+        }
+
+        writeField("chat_id", chatId)
+        writeField("caption", caption)
+
+        out.write("--$boundary$lineBreak".toByteArray())
+        out.write(
+            "Content-Disposition: form-data; name=\"photo\"; filename=\"${imageFile.name}\"$lineBreak".toByteArray()
+        )
+        out.write("Content-Type: image/jpeg$lineBreak$lineBreak".toByteArray())
+        out.write(imageFile.readBytes())
+        out.write(lineBreak.toByteArray())
+        out.write("--$boundary--$lineBreak".toByteArray())
+
+        return try {
+            conn.outputStream.use { it.write(out.toByteArray()) }
+            val ok = conn.responseCode in 200..299
+            ok
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun sendLocationPin(lat: Double, lng: Double): Boolean {
+        val url = URL(
+            "https://api.telegram.org/bot$botToken/sendLocation?chat_id=$chatId&latitude=$lat&longitude=$lng"
+        )
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 15_000
+            readTimeout = 15_000
+        }
+
+        return try {
+            conn.responseCode in 200..299
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun saveFrameJpeg(bitmap: Bitmap, timestampMs: Long): File {
         val dir = File(appContext.getExternalFilesDir(null), "vehicle_captures").apply {
             if (!exists()) mkdirs()
@@ -101,8 +207,9 @@ class VehicleActionHandler(
         return file
     }
 
-    private fun speakAlert(message: String, nowMs: Long) {
-        if (!ttsReady || nowMs - lastTtsMs < ttsCooldownMs) return
+    private fun speakAlert(message: String, nowMs: Long, bypassCooldown: Boolean) {
+        if (!ttsReady) return
+        if (!bypassCooldown && nowMs - lastTtsMs < ttsCooldownMs) return
         lastTtsMs = nowMs
         tts.speak(message, TextToSpeech.QUEUE_FLUSH, null, "tts_${nowMs}")
     }

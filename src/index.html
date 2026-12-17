@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Assistive Gear Software Runner</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 16px; background: #111; color: #f5f5f5; }
+    button { padding: 10px 14px; margin: 4px; border-radius: 8px; border: 0; font-weight: 600; cursor: pointer; }
+    pre { background: #1c1c1c; padding: 12px; border-radius: 8px; overflow-x: auto; max-height: 360px; }
+  </style>
+</head>
+<body>
+  <h2>Multi Dimensional Assistive Gear (Software Mode)</h2>
+  <div>
+    <button id="btn-vehicle">Simulate Vehicle (GPS)</button>
+    <button id="btn-hazard">Simulate Hazard (TTS)</button>
+    <button id="btn-start">Start Auto Loop</button>
+    <button id="btn-stop">Stop Loop</button>
+  </div>
+  <pre id="log"></pre>
+
+  <script type="module">
+    import { AssistiveHazardApp } from "./app.js";
+
+    const logEl = document.getElementById("log");
+    let currentFrame = { detectedType: "hazard", label: "obstacle", distanceCm: 160 };
+
+    const app = new AssistiveHazardApp({
+      gpsSender: (payload) => {
+        appendLog(JSON.stringify({ mode: "GPS", ...payload }, null, 2));
+      },
+      ttsSpeaker: (text) => {
+        appendLog(`[TTS] ${text}`);
+        if ("speechSynthesis" in window) {
+          const u = new SpeechSynthesisUtterance(text);
+          window.speechSynthesis.cancel();
+          window.speechSynthesis.speak(u);
+        }
+      },
+    });
+
+    function appendLog(line) {
+      logEl.textContent = `${line}\n\n${logEl.textContent}`;
+    }
+
+    document.getElementById("btn-vehicle").onclick = async () => {
+      currentFrame = { detectedType: "vehicle", label: "car", distanceCm: 210 };
+      await app.processFrame(currentFrame, Date.now());
+    };
+
+    document.getElementById("btn-hazard").onclick = async () => {
+      currentFrame = { detectedType: "hazard", label: "pedestrian", distanceCm: 140 };
+      await app.processFrame(currentFrame, Date.now());
+    };
+
+    document.getElementById("btn-start").onclick = () => {
+      app.startLoop(() => currentFrame, 1500);
+      appendLog("[LOOP STARTED]");
+    };
+
+    document.getElementById("btn-stop").onclick = () => {
+      app.stopLoop();
+      appendLog("[LOOP STOPPED]");
+    };
+  </script>
+</body>
+</html>
